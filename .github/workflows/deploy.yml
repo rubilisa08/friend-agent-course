@@ -44,3 +44,17 @@ jobs:
 
       - name: 배포 주소
         run: echo "배포된 주소 ${{ steps.deploy.outputs.url }}"
+
+      - name: 배포 결과 알리기
+        if: always()
+        env:
+          WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+          RESULT: ${{ job.status }}
+          ENV_NAME: ${{ vars.ENV || 'production' }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then echo "DEPLOY_WEBHOOK_URL 시크릿이 없어 건너뜁니다."; exit 0; fi
+          payload=$(jq -n --arg result "$RESULT" --arg env "$ENV_NAME" --arg sha "$SHA" \
+            '{result: $result, environment: $env, commit: $sha}')
+          curl -sS --fail -X POST -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL" \
+            || echo "::warning::웹훅 전송에 실패했습니다."
