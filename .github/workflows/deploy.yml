@@ -49,7 +49,7 @@ jobs:
           env_vars: |
             COMMIT_SHA=${{ github.sha }}
             ENV=${{ vars.ENV }}
-          flags: --service-account=${{ vars.RUNTIME_SA }} --clear-base-image
+          flags: --service-account=${{ vars.RUNTIME_SA }} --clear-base-image --startup-probe=httpGet.path=/health,periodSeconds=5,failureThreshold=12,timeoutSeconds=2
 
       - name: 배포 결과
         run: |
