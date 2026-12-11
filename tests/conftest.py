@@ -5,4 +5,6 @@
 import os
 
 os.environ.update({"LLM_PROVIDER": "fake", "LLM_API_KEY": "", "STORAGE": "memory", "AUTH": "none"})
+# .env 에 Langfuse 키가 있어도 테스트는 실제 Langfuse 로 보내지 않는다(관측 테스트는 메모리 안에서 확인한다)
+os.environ.update({"LANGFUSE_PUBLIC_KEY": "", "LANGFUSE_SECRET_KEY": ""})
 os.environ.setdefault("ENV", "test")
