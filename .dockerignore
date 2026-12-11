@@ -1,0 +1,26 @@
+# 이미지에 넣지 않을 파일
+.env
+.env.*
+!.env.example
+.venv/
+.git/
+.github/
+.claude/
+.omc/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+tests/
+docs/
+hello/
+scripts/
+starter/
+supabase/
+data/eval/
+data/samples/
+requirements-dev.txt
+pytest.ini
+Dockerfile
+.dockerignore
+.gcloudignore
+.gitignore
