@@ -38,8 +38,13 @@ def system_prompt(character, now, location, memories, summary, tool_lines=(), cl
     return "\n\n".join(parts)
 
 
+def with_trace(meta, trace):
+    """메시지 meta 에 트레이스 ID 를 넣는다. 사용자 반응(좋아요, 별로예요, 신고)을 이 트레이스 점수로 보낼 때 쓴다."""
+    return {**meta, "trace_id": trace.trace_id} if trace.trace_id else meta
+
+
 def run_turn(message, uid, llm, store, show_panel):
-    turn = observe.start_trace("chat-turn", input=message)
+    turn = observe.start_trace("chat-turn", user_id=uid, input=message)
     try:
         yield from _run_turn(message, uid, llm, store, show_panel, turn)
     except Exception as error:
@@ -71,6 +76,10 @@ def _run_turn(message, uid, llm, store, show_panel, turn):
 
     # ① 위기 표현
     crisis = is_crisis(message)
+    if crisis:  # 안전 응답이면 도구를 고르지 않는다
+        turn.add_trace_attributes(metadata={"safety_reply": True, "tools": []}, tags=["safety"])
+    else:
+        turn.add_trace_attributes(metadata={"safety_reply": False})
     turn.child("safety", input=message).end(output={"crisis": crisis})
     if crisis:
         guards = ["위기 표현이 있어 캐릭터 설정과 상관없이 정해진 안전 응답을 보냈습니다."]
@@ -78,7 +87,8 @@ def _run_turn(message, uid, llm, store, show_panel, turn):
             yield {"type": "turn", "tools": [], "confidence": None, "reason": "", "decided_by": "rule",
                    "action": "safety", "guards": guards}
         yield {"type": "delta", "text": CRISIS_REPLY}
-        saved = store.add_message(uid, "assistant", CRISIS_REPLY, {"action": "safety", "guards": guards})
+        saved = store.add_message(uid, "assistant", CRISIS_REPLY,
+                                  with_trace({"action": "safety", "guards": guards}, turn))
         log("WARNING", "위기 표현 안전 응답")
         turn.update(output=CRISIS_REPLY)
         yield {"type": "done", "message_id": saved["id"]}
@@ -86,6 +96,9 @@ def _run_turn(message, uid, llm, store, show_panel, turn):
 
     # ② 도구 선택
     choice = choose(message, history, now, settings["location"], llm, trace=turn)
+    tool_names = [t["name"] for t in choice.tools]
+    turn.add_trace_attributes(metadata={"tools": tool_names, "confidence": round(choice.confidence, 2)},
+                              tags=tool_names)
     if show_panel:
         yield {"type": "turn", "tools": [{"name": t["name"], "label": TOOLS[t["name"]]["label"], "args": t["args"]}
                                          for t in choice.tools],
@@ -126,7 +139,7 @@ def _run_turn(message, uid, llm, store, show_panel, turn):
     turn.update(output=reply)
     meta = {"tools": [t["name"] for t in choice.tools], "confidence": choice.confidence,
             "action": choice.action, "guards": choice.guards}
-    saved = store.add_message(uid, "assistant", reply, meta)
+    saved = store.add_message(uid, "assistant", reply, with_trace(meta, turn))
 
     # ⑤ 기억 정리
     yield {"type": "memory_start"}
@@ -161,8 +174,9 @@ def greet(uid, llm, store):
     system += "\n\n[먼저 말 걸기]\n" + " ".join(guide)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": "(앱을 열었다. 먼저 말을 걸어 줘)"}]
     # 관측: greeting 트레이스. 모델을 부르므로 generation 으로 열어 모델 이름과 토큰 수를 남긴다.
-    trace = observe.start_trace("greeting", as_type="generation", model=observe.model_name(llm), input=messages,
-                                metadata={"reminders": len(due)})
+    trace = observe.start_trace("greeting", user_id=uid, as_type="generation", model=observe.model_name(llm),
+                                input=messages, metadata={"reminders": len(due)})
+    trace.add_trace_attributes(metadata={"tools": [], "safety_reply": False})  # 인사는 도구 선택이 없다
     usage = {}
     try:
         text = llm.complete_text(messages, usage=usage)
@@ -170,6 +184,7 @@ def greet(uid, llm, store):
         trace.end(level="ERROR", status_message=type(error).__name__, **observe.llm_fields(llm, usage))
         raise
     trace.end(output=text, **observe.llm_fields(llm, usage))
-    saved = store.add_message(uid, "assistant", text, {"action": "greeting", "reminders": [r["id"] for r in due]})
+    saved = store.add_message(uid, "assistant", text,
+                              with_trace({"action": "greeting", "reminders": [r["id"] for r in due]}, trace))
     log("INFO", "먼저 말 걸기", reminders=len(due))
     return {"id": saved["id"], "text": text, "reminders": [r["text"] for r in due]}
