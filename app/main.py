@@ -13,6 +13,7 @@ import html
 import json
 import os
 import time
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -31,7 +32,8 @@ settings = load_settings()  # 꼭 필요한 값이 없으면 여기서 종료한
 llm = make_llm(settings)
 store = make_store(settings)
 current_user = Auth(settings)
-observe.setup()  # LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY 가 없으면 관측을 끄고 그대로 돈다
+# LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY 가 없으면 관측을 끄고 그대로 돈다
+observe.setup(env=settings.env, version=settings.revision, commit=settings.commit)
 
 # FastAPI 가 스스로 만드는 OpenTelemetry 요청 기록을 끈다. 켜 두면 관측 트레이스가 그 아래에 매달려
 # Langfuse 로 보내지 않는 부모를 가리키게 된다.
@@ -69,6 +71,19 @@ class SettingsRequest(BaseModel):
 class ReportRequest(BaseModel):
     message_id: int
     reason: str = ""
+
+
+class FeedbackRequest(BaseModel):
+    message_id: int
+    value: Literal["up", "down"]
+
+
+def own_reply(user, message_id):
+    """로그인한 사용자의 캐릭터 답 메시지만 돌려준다. 남의 메시지나 없는 메시지면 404."""
+    m = store.get_message(user.id, message_id)
+    if not m or m["role"] != "assistant":
+        raise HTTPException(404, "메시지를 찾을 수 없습니다")
+    return m
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -196,9 +211,22 @@ async def read_photo(photo: UploadFile, user: User = Depends(current_user)):
 
 @app.post("/api/report")
 def report(req: ReportRequest, user: User = Depends(current_user)):
-    # 지금은 로그로만 남긴다. 관측 도구를 붙이면 그 도구의 점수로 보낸다.
+    m = own_reply(user, req.message_id)
     log("WARNING", "부적절한 답변 신고", message_id=req.message_id, reason_length=len(req.reason))
-    return {"ok": True}
+    # Langfuse 점수 report = 1, 사유는 comment 로(가린 뒤). 키가 없으면 건너뛴다.
+    scored = observe.score("report", 1, m["meta"].get("trace_id"), comment=req.reason.strip() or None)
+    observe.flush()  # 응답을 돌려주기 전에 보낸다
+    return {"ok": True, "scored": scored}
+
+
+@app.post("/api/feedback")
+def feedback(req: FeedbackRequest, user: User = Depends(current_user)):
+    """답에 대한 좋아요(1), 별로예요(0)를 Langfuse 점수 user-feedback 으로 보낸다."""
+    m = own_reply(user, req.message_id)
+    log("INFO", "사용자 반응", value=req.value)
+    scored = observe.score("user-feedback", 1 if req.value == "up" else 0, m["meta"].get("trace_id"))
+    observe.flush()  # 응답을 돌려주기 전에 보낸다
+    return {"ok": True, "scored": scored}
 
 
 # ── 기억, 약속, 내 데이터 ───────────────────────────────────────────

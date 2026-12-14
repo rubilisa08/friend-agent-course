@@ -8,10 +8,13 @@
 - 자식 관찰은 '지금 컨텍스트'에 기대지 않고 부모 객체에서 직접 만든다. 스트리밍 응답은 조각마다
   다른 스레드에서 이어 돌 수 있어서 컨텍스트가 다음 조각까지 이어지지 않기 때문이다.
 - 계측이 실패해도 대화는 계속된다. 실패는 오류 종류만 로그에 남긴다.
+- 트레이스마다 user_id(로그인으로 확인한 ID, 이메일 아님), session_id(ID + 한국 날짜), environment(ENV),
+  version(K_REVISION), metadata(커밋, 고른 도구, 확신도, 안전 응답 여부), tags 를 붙인다(propagate_attributes).
 """
 import os
 import re
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from app.logs import log
 
@@ -45,19 +48,55 @@ def _failed(error):
 
 
 class Observation:
-    """관찰 하나(트레이스, span, generation). 계측이 꺼져 있으면 모든 메서드가 아무 일도 하지 않는다."""
+    """관찰 하나(트레이스, span, generation). 계측이 꺼져 있으면 모든 메서드가 아무 일도 하지 않는다.
 
-    def __init__(self, obs=None):
+    trace 는 같은 트레이스의 관찰이 함께 쓰는 트레이스 속성(dict)이다. 자식을 만들 때 그대로 붙인다.
+    """
+
+    def __init__(self, obs=None, trace=None):
         self._obs = obs
+        self._trace = trace if trace is not None else {}
+
+    @property
+    def trace_id(self):
+        """이 관찰이 속한 트레이스 ID. 계측이 꺼져 있으면 None."""
+        return getattr(self._obs, "trace_id", None)
 
     def child(self, name, as_type="span", **fields):
         if self._obs is None:
             return NOOP
         try:
-            return Observation(self._obs.start_observation(name=name, as_type=as_type, **fields))
+            from langfuse import propagate_attributes
+
+            with propagate_attributes(**self._trace):
+                obs = self._obs.start_observation(name=name, as_type=as_type, **fields)
+            return Observation(obs, self._trace)
         except Exception as error:
             _failed(error)
             return NOOP
+
+    def add_trace_attributes(self, metadata=None, tags=None):
+        """나중에 정해진 트레이스 속성을 더한다. 이 관찰과 앞으로 만들 자식 관찰에 붙는다.
+
+        propagate_attributes 는 '지금 활성인 관찰'과 그 뒤에 만든 관찰에만 붙으므로,
+        이 관찰을 잠깐 활성으로 만든 뒤 붙인다. 이미 끝난 관찰에는 거슬러 붙지 않는다.
+        """
+        if self._obs is None:
+            return self
+        try:
+            from langfuse import propagate_attributes
+            from opentelemetry import trace as otel_trace
+
+            if metadata:
+                self._trace["metadata"] = {**self._trace.get("metadata", {}), **metadata}
+            if tags:
+                self._trace["tags"] = sorted({*self._trace.get("tags", []), *tags})
+            with otel_trace.use_span(self._obs._otel_span, end_on_exit=False):
+                with propagate_attributes(**self._trace):
+                    pass
+        except Exception as error:
+            _failed(error)
+        return self
 
     def update(self, **fields):
         if self._obs is not None:
@@ -79,12 +118,18 @@ class Observation:
 
 NOOP = Observation()
 _client = None
+_release = {"version": "local", "commit": "local"}
 
 
-def setup(**options):
-    """키가 있으면 Langfuse 클라이언트를 만든다. options 는 테스트에서 내보내는 곳을 바꿀 때 쓴다."""
+def setup(env="local", version="local", commit="local", **options):
+    """키가 있으면 Langfuse 클라이언트를 만든다.
+
+    env 는 Langfuse environment(ENV), version 은 Cloud Run 리비전(K_REVISION, 없으면 local),
+    commit 은 COMMIT_SHA 다. options 는 테스트에서 내보내는 곳을 바꿀 때 쓴다.
+    """
     global _client
     _client = None
+    _release.update(version=version or "local", commit=commit or "local")
     public_key = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
     secret_key = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
     if not (public_key and secret_key):
@@ -94,29 +139,40 @@ def setup(**options):
         from langfuse import Langfuse, is_langfuse_span
 
         _client = Langfuse(public_key=public_key, secret_key=secret_key, mask=mask,
-                           should_export_span=is_langfuse_span, **options)
+                           should_export_span=is_langfuse_span, environment=env, **options)
         log("INFO", "Langfuse 관측을 켭니다.")
     except Exception as error:
         _failed(error)
     return _client
 
 
-def start_trace(name, as_type="span", **fields):
-    """새 트레이스를 연다. 이름은 트레이스 이름과 맨 위 관찰 이름으로 함께 쓴다."""
+def trace_attributes(name, user_id):
+    """트레이스에 붙일 속성. session_id 는 사용자 ID 와 한국 날짜로 만든다(하루 대화를 한 세션으로 묶는다)."""
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+    return {"trace_name": name, "user_id": user_id, "session_id": f"{user_id}:{today}",
+            "version": _release["version"], "metadata": {"commit": _release["commit"]}}
+
+
+def start_trace(name, user_id, as_type="span", **fields):
+    """새 트레이스를 연다. 이름은 트레이스 이름과 맨 위 관찰 이름으로 함께 쓴다.
+
+    user_id 는 서버가 로그인으로 확인한 사용자 ID 다. 이메일은 넣지 않는다.
+    """
     if _client is None:
         return NOOP
     try:
         from langfuse import propagate_attributes
         from opentelemetry import context as otel_context
 
+        attrs = trace_attributes(name, user_id)
         # 빈 컨텍스트에서 열어, 바깥에 다른 기록이 있어도 부모 없이 새 트레이스로 시작한다
         token = otel_context.attach(otel_context.Context())
         try:
-            with propagate_attributes(trace_name=name):
+            with propagate_attributes(**attrs):
                 obs = _client.start_observation(name=name, as_type=as_type, **fields)
         finally:
             otel_context.detach(token)
-        return Observation(obs)
+        return Observation(obs, attrs)
     except Exception as error:
         _failed(error)
         return NOOP
@@ -129,6 +185,23 @@ def flush():
             _client.flush()
         except Exception as error:
             _failed(error)
+
+
+def score(name, value, trace_id, comment=None):
+    """사용자 반응을 트레이스 점수(BOOLEAN, 1 또는 0)로 보낸다. 보냈으면 True.
+
+    키가 없거나 트레이스 ID 가 없으면 건너뛴다. 점수 ID 를 '<트레이스 ID>-<이름>' 으로 정해
+    같은 메시지에 다시 반응하면 새 점수를 쌓지 않고 기존 점수를 고친다. 사유(comment)는 가린 뒤 보낸다.
+    """
+    if _client is None or not trace_id:
+        return False
+    try:
+        _client.create_score(name=name, value=float(value), trace_id=trace_id, data_type="BOOLEAN",
+                             score_id=f"{trace_id}-{name}", comment=mask_text(comment)[:500] if comment else None)
+        return True
+    except Exception as error:
+        _failed(error)
+        return False
 
 
 def model_name(llm):
