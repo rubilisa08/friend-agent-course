@@ -33,6 +33,21 @@ class OpenAICompatibleLLM:
         self._usage(response, usage)
         return json.loads(response.choices[0].message.content)
 
+    def complete_json_image(self, system, text, image_b64, mime, model=None):
+        """사진 한 장과 지시문을 보내고 JSON 하나를 받는다. model 을 주면 그 모델로 부른다."""
+        response = self.client.chat.completions.create(
+            model=model or self.model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": text},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+                ]},
+            ],
+            response_format={"type": "json_object"},
+        )
+        return json.loads(response.choices[0].message.content)
+
     def complete_text(self, messages, usage=None):
         response = self.client.chat.completions.create(model=self.model, messages=messages)
         self._usage(response, usage)
@@ -107,6 +122,21 @@ class ClaudeLLM:
             raise ValueError("Claude가 요청을 거절했습니다.")
         return parse_json_object(self._text(response))
 
+    def complete_json_image(self, system, text, image_b64, mime, model=None):
+        """사진 한 장과 지시문을 보내고 JSON 하나를 받는다. model 을 주면 그 모델로 부른다."""
+        system = system + "\n\n반드시 JSON 객체 하나만 출력한다. 설명이나 코드 블록 표시는 붙이지 않는다."
+        turns = [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": mime, "data": image_b64}},
+            {"type": "text", "text": text},
+        ]}]
+        request = self._request(system, turns)
+        if model:
+            request["model"] = model
+        response = self.client.beta.messages.create(**request)
+        if response.stop_reason == "refusal":
+            raise ValueError("Claude가 요청을 거절했습니다.")
+        return parse_json_object(self._text(response))
+
     def complete_text(self, messages, usage=None):
         system, turns = self.to_claude(messages)
         response = self.client.beta.messages.create(**self._request(system, turns))
@@ -176,6 +206,10 @@ class FakeLLM:
 
     def complete_text(self, messages, usage=None):
         return self._reply(messages)
+
+    def complete_json_image(self, system, text, image_b64, mime, model=None):
+        """사진을 읽지 않고 늘 1번을 고른다. 흐름 확인과 테스트용."""
+        return {"choice": 1}
 
     def chat_stream(self, messages, usage=None):
         text = self._reply(messages)

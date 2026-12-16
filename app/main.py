@@ -7,6 +7,7 @@
 - /api/chat: 메시지 한 턴. 결과를 이벤트(JSON 한 줄씩)로 스트리밍한다
 - /api/greeting: 앱을 열 때 먼저 말 걸기
 - /api/ocr: 사진 속 글자 읽기(OCR_ENABLED=true 일 때)
+- /api/contest/answer: 대회 문제 사진에서 보기 번호를 골라 대회 서버로 보내기
 - /api/memories, /api/reminders, /api/data: 기억, 약속, 내 데이터 관리
 """
 import html
@@ -15,11 +16,12 @@ import os
 import time
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app import agent, observe, ocr, when
+from app import agent, contest, observe, ocr, when
 from app.auth import Auth, User
 from app.config import ROOT, load_settings
 from app.llm import make_llm
@@ -207,6 +209,17 @@ async def read_photo(photo: UploadFile, user: User = Depends(current_user)):
         return {"text": ocr.read_text(await photo.read())}
     except ocr.OcrError as error:
         raise HTTPException(500, str(error)) from error
+
+
+@app.post("/api/contest/answer")
+async def contest_answer(photo: UploadFile, token: str = Form(""), send: bool = Form(True),
+                         user: User = Depends(current_user), model=Depends(get_llm)):
+    """냥이냥이 대회: 문제 사진에서 보기 번호를 고르고, send 이면 대회 서버로 바로 보낸다."""
+    data = await photo.read()
+    try:
+        return await run_in_threadpool(contest.answer, model, data, photo.content_type, token, send)
+    except contest.ContestError as error:
+        raise HTTPException(error.status, error.message) from error
 
 
 @app.post("/api/report")
