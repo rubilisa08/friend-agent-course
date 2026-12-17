@@ -75,19 +75,56 @@ def test_contest_server_down_is_502(monkeypatch):
     assert r.status_code == 502
 
 
-@pytest.mark.parametrize("value", [5, 0, "x", None, True, 2.5])
-def test_invalid_model_choice_is_not_sent(sent, value):
-    class Odd:
+def post_with_model(answer, data=None):
+    """가짜 AI가 answer 를 돌려줄 때의 응답."""
+    class Model:
         def complete_json_image(self, *args, **kwargs):
-            return {"choice": value}
+            return answer
 
-    app.dependency_overrides[get_llm] = lambda: Odd()
+    app.dependency_overrides[get_llm] = lambda: Model()
     try:
-        r = client.post("/api/contest/answer", files=PHOTO, data={"token": "ABCD1234"})
+        return client.post("/api/contest/answer", files=PHOTO, data=data or {"token": "ABCD1234"})
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("value", [5, -1, "x", None, True, False, 2.5])
+def test_invalid_model_choice_is_not_sent(sent, value):
+    r = post_with_model({"choice": value})
     assert r.status_code == 502
     assert sent == []
+
+
+@pytest.mark.parametrize("value", [0, "0"])
+def test_unreadable_photo_is_not_sent(sent, value):
+    # 문제를 못 읽었다고 하면(0) 아무 번호도 보내지 않는다. 첫 답만 인정되므로 추측해서 보내면 안 된다
+    r = post_with_model({"question": "", "choices": [], "choice": value})
+    assert r.status_code == 422
+    assert "다시 찍어" in r.json()["detail"]
+    assert sent == []
+
+
+def test_read_question_and_choices_are_returned(sent):
+    r = post_with_model({"question": "HTTPS의 기본 포트 번호는?", "choices": ["443", "8080", "22", "80"], "choice": 1})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["read"] == {"question": "HTTPS의 기본 포트 번호는?", "choices": ["443", "8080", "22", "80"]}
+    assert sent[0]["json"] == {"token": "ABCD1234", "choice": 1}
+
+
+def test_read_is_trimmed_and_tolerates_missing_fields(sent):
+    r = post_with_model({"question": "가" * 500, "choices": ["a", "b", "c", "d", "e"], "choice": 2}, {"send": "false"})
+    assert r.status_code == 200
+    read = r.json()["read"]
+    assert len(read["question"]) == 300 and read["choices"] == ["a", "b", "c", "d"]
+    r = post_with_model({"choice": 3}, {"send": "false"})
+    assert r.json()["read"] == {"question": "", "choices": []}
+
+
+def test_prompt_asks_to_read_before_choosing():
+    # 번호보다 문제와 보기를 먼저 적게 해야 '읽고 나서 고르기'가 된다
+    system = contest.SYSTEM
+    assert system.index('"question"') < system.index('"choices"') < system.index('"choice":')
 
 
 @pytest.mark.parametrize("value,expected", [(2, 2), ("3", 3), (4.0, 4), (" 1 ", 1)])
