@@ -38,6 +38,11 @@ def system_prompt(character, now, location, memories, summary, tool_lines=(), cl
     return "\n\n".join(parts)
 
 
+def reply_messages(system, history, message):
+    """답 생성에 넣는 메시지 목록. 평가(scripts/eval_reply.py)도 이 함수를 그대로 쓴다."""
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": message}]
+
+
 def with_trace(meta, trace):
     """메시지 meta 에 트레이스 ID 를 넣는다. 사용자 반응(좋아요, 별로예요, 신고)을 이 트레이스 점수로 보낼 때 쓴다."""
     return {**meta, "trace_id": trace.trace_id} if trace.trace_id else meta
@@ -121,7 +126,7 @@ def _run_turn(message, uid, llm, store, show_panel, turn):
     if show_panel:
         yield {"type": "context", "memories": [m["text"] for m in memories],
                "summary": summary["text"] if summary else None, "recent_messages": len(history)}
-    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": message}]
+    messages = reply_messages(system, history, message)
     generation = turn.child("reply", as_type="generation", model=observe.model_name(llm), input=messages)
     usage = {}
     reply = ""
