@@ -7,18 +7,21 @@
 - /api/chat: 메시지 한 턴. 결과를 이벤트(JSON 한 줄씩)로 스트리밍한다
 - /api/greeting: 앱을 열 때 먼저 말 걸기
 - /api/ocr: 사진 속 글자 읽기(OCR_ENABLED=true 일 때)
+- /api/contest/answer: 대회 문제 사진에서 보기 번호를 골라 대회 서버로 보내기
 - /api/memories, /api/reminders, /api/data: 기억, 약속, 내 데이터 관리
 """
 import html
 import json
 import os
 import time
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app import agent, ocr, when
+from app import agent, contest, observe, ocr, when
 from app.auth import Auth, User
 from app.config import ROOT, load_settings
 from app.llm import make_llm
@@ -31,8 +34,12 @@ settings = load_settings()  # 꼭 필요한 값이 없으면 여기서 종료한
 llm = make_llm(settings)
 store = make_store(settings)
 current_user = Auth(settings)
+# LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY 가 없으면 관측을 끄고 그대로 돈다
+observe.setup(env=settings.env, version=settings.revision, commit=settings.commit)
 
-app = FastAPI(title="AI 친구 에이전트")
+# FastAPI 가 스스로 만드는 OpenTelemetry 요청 기록을 끈다. 켜 두면 관측 트레이스가 그 아래에 매달려
+# Langfuse 로 보내지 않는 부모를 가리키게 된다.
+app = FastAPI(title="AI 친구 에이전트", telemetry={"tracing": False})
 
 # 시작 지연 스위치(배포 실습용). 포트는 바로 열지만 정한 시간 동안은 준비 중이라 모든 요청에 503을 돌려준다.
 # AI 서비스가 시작할 때 모델 설정이나 색인을 불러오느라 늦게 준비되는 상황을 흉내 낸다. 기본값 0(끔).
@@ -66,6 +73,19 @@ class SettingsRequest(BaseModel):
 class ReportRequest(BaseModel):
     message_id: int
     reason: str = ""
+
+
+class FeedbackRequest(BaseModel):
+    message_id: int
+    value: Literal["up", "down"]
+
+
+def own_reply(user, message_id):
+    """로그인한 사용자의 캐릭터 답 메시지만 돌려준다. 남의 메시지나 없는 메시지면 404."""
+    m = store.get_message(user.id, message_id)
+    if not m or m["role"] != "assistant":
+        raise HTTPException(404, "메시지를 찾을 수 없습니다")
+    return m
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -166,13 +186,19 @@ def chat(req: ChatRequest, user: User = Depends(current_user), model=Depends(get
         except Exception as error:
             log("ERROR", "대화 처리 실패", error=type(error).__name__)
             yield json.dumps({"type": "error", "message": "답을 만들지 못했어요. 잠시 뒤 다시 보내 주세요."}, ensure_ascii=False) + "\n"
+        finally:
+            # 트레이스가 끝난 뒤, 응답을 닫기 전에 보낸다. 닫은 뒤에는 Cloud Run 이 CPU를 거의 주지 않는다.
+            observe.flush()
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
 @app.post("/api/greeting")
 def greeting(user: User = Depends(current_user), model=Depends(get_llm)):
-    return {"greeting": agent.greet(user.id, model, store)}
+    try:
+        return {"greeting": agent.greet(user.id, model, store)}
+    finally:
+        observe.flush()
 
 
 @app.post("/api/ocr")
@@ -185,11 +211,35 @@ async def read_photo(photo: UploadFile, user: User = Depends(current_user)):
         raise HTTPException(500, str(error)) from error
 
 
+@app.post("/api/contest/answer")
+async def contest_answer(photo: UploadFile, token: str = Form(""), send: bool = Form(True),
+                         user: User = Depends(current_user), model=Depends(get_llm)):
+    """냥이냥이 대회: 문제 사진에서 보기 번호를 고르고, send 이면 대회 서버로 바로 보낸다."""
+    data = await photo.read()
+    try:
+        return await run_in_threadpool(contest.answer, model, data, photo.content_type, token, send)
+    except contest.ContestError as error:
+        raise HTTPException(error.status, error.message) from error
+
+
 @app.post("/api/report")
 def report(req: ReportRequest, user: User = Depends(current_user)):
-    # 지금은 로그로만 남긴다. 관측 도구를 붙이면 그 도구의 점수로 보낸다.
+    m = own_reply(user, req.message_id)
     log("WARNING", "부적절한 답변 신고", message_id=req.message_id, reason_length=len(req.reason))
-    return {"ok": True}
+    # Langfuse 점수 report = 1, 사유는 comment 로(가린 뒤). 키가 없으면 건너뛴다.
+    scored = observe.score("report", 1, m["meta"].get("trace_id"), comment=req.reason.strip() or None)
+    observe.flush()  # 응답을 돌려주기 전에 보낸다
+    return {"ok": True, "scored": scored}
+
+
+@app.post("/api/feedback")
+def feedback(req: FeedbackRequest, user: User = Depends(current_user)):
+    """답에 대한 좋아요(1), 별로예요(0)를 Langfuse 점수 user-feedback 으로 보낸다."""
+    m = own_reply(user, req.message_id)
+    log("INFO", "사용자 반응", value=req.value)
+    scored = observe.score("user-feedback", 1 if req.value == "up" else 0, m["meta"].get("trace_id"))
+    observe.flush()  # 응답을 돌려주기 전에 보낸다
+    return {"ok": True, "scored": scored}
 
 
 # ── 기억, 약속, 내 데이터 ───────────────────────────────────────────

@@ -4,3 +4,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .DS_Store
+
+# 가상 대화 결과(답 원문 포함)
+sim-out/
