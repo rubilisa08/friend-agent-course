@@ -31,16 +31,16 @@ def system_prompt(character, now, location, memories, summary, tool_lines=(), cl
     block = memory.memory_block(memories, summary)
     if block:
         parts.append(block)
-    if tool_lines:
-        parts.append("[도구 결과]\n" + "\n".join(f"- {line}" for line in tool_lines))
     if clarify:
         parts.append("[되묻기]\n사용자가 무엇을 원하는지 확실하지 않다. 짧게 되물어서 확인한다.")
     return "\n\n".join(parts)
 
 
-def reply_messages(system, history, message):
-    """답 생성에 넣는 메시지 목록. 평가(scripts/eval_reply.py)도 이 함수를 그대로 쓴다."""
-    return [{"role": "system", "content": system}, *history, {"role": "user", "content": message}]
+def reply_messages(system, history, message, tool_lines=()):
+    """답 생성에 넣는 메시지 목록. 평가(scripts/eval_reply.py)도 이 함수를 그대로 쓴다.
+    실험 C: 도구 결과를 시스템 지시문 끝이 아니라 사용자 메시지 바로 앞에 둔다(문구는 그대로)."""
+    tools = [{"role": "system", "content": "[도구 결과]\n" + "\n".join(f"- {line}" for line in tool_lines)}] if tool_lines else []
+    return [{"role": "system", "content": system}, *history, *tools, {"role": "user", "content": message}]
 
 
 def with_trace(meta, trace):
