@@ -24,6 +24,13 @@ from app.tools import TOOLS, Context, run_tool
 
 GREETING_GAP = timedelta(hours=6)  # 마지막 대화 뒤 이만큼 지나면 앱을 열 때 먼저 말을 건다
 
+# 도구가 결과를 가져왔는데도 답에서 "날씨 정보를 확인할 수 없다"고 거절하는 일이 트레이스에서 반복되어
+# 도구 결과 칸에 쓰는 법을 함께 적는다(docs/reply-grounding-criteria.md, scripts/eval_reply.py).
+TOOL_RESULT_GUIDE = """위 결과는 방금 도구로 확인한 실제 정보다. 답은 이 결과를 근거로 한다.
+- 사용자가 물은 것이 결과에 있으면 그 내용(날씨, 기온, 강수 확률, 미세먼지, 날짜, 약속)을 말해 답한다. "확인할 수 없다", "모르겠다", "앱에서 확인해 보라"고 하지 않는다.
+- 결과에 없는 세부 항목(바람, 강수량, 지금 기온 등)은 없다고 짧게 말하고, 결과에 있는 정보는 함께 알려 준다. 없는 값을 지어내지 않는다.
+- 결과가 "지원하지 않습니다", "불러오지 못했습니다"처럼 실패면 그렇다고 솔직하게 말한다."""
+
 
 def system_prompt(character, now, location, memories, summary, tool_lines=(), clarify=False):
     parts = [build_persona(character),
@@ -32,7 +39,7 @@ def system_prompt(character, now, location, memories, summary, tool_lines=(), cl
     if block:
         parts.append(block)
     if tool_lines:
-        parts.append("[도구 결과]\n" + "\n".join(f"- {line}" for line in tool_lines))
+        parts.append("[도구 결과]\n" + "\n".join(f"- {line}" for line in tool_lines) + "\n" + TOOL_RESULT_GUIDE)
     if clarify:
         parts.append("[되묻기]\n사용자가 무엇을 원하는지 확실하지 않다. 짧게 되물어서 확인한다.")
     return "\n\n".join(parts)
