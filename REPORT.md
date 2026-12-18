@@ -144,6 +144,13 @@ Langfuse 트레이스를 version 으로 나눠 비교했다.
 | --- | --- |
 | ![이전 리비전 대화 화면](docs/images/chat-00013-before.png) | ![새 리비전 대화 화면](docs/images/chat-00014-after.png) |
 
+**Langfuse 에서 version 으로 나눈 화면:** 트레이스 목록을 `name = chat-turn` 과 version 하나로 걸렀다. 위쪽 검색 줄에 고른 version 이,
+아래 `Total` 에 턴 수가, `Latency (s)` 열에 턴마다 걸린 시간이 보인다. `Total ≈ 56` 은 위 표의 54턴에 화면 캡처를 찍으려고 보낸 2턴이 더해진 값이다.
+
+| 이전 `friend-agent-staging-00013-mxh` | 새 `friend-agent-staging-00014-qcz` |
+| --- | --- |
+| ![Langfuse 에서 이전 리비전만 거른 트레이스 목록](docs/images/langfuse-00013-before.jpg) | ![Langfuse 에서 새 리비전만 거른 트레이스 목록](docs/images/langfuse-00014-after.jpg) |
+
 ## 7. 회고
 
 **가장 어려웠던 점:** 실제 로그의 실패를 데이터셋으로 옮기는 일. staging 로그에서는 날씨 도구 턴의 약 30% 가 거절이었는데,
