@@ -24,6 +24,12 @@ from app.tools import TOOLS, Context, run_tool
 
 GREETING_GAP = timedelta(hours=6)  # 마지막 대화 뒤 이만큼 지나면 앱을 열 때 먼저 말을 건다
 
+# 도구가 결과를 가져왔는데도 답에서 "날씨 정보를 확인할 수 없다"고 거절하는 일이 트레이스에서 반복되어
+# 도구 결과 칸에 쓰는 법을 함께 적는다(docs/reply-grounding-criteria.md, scripts/eval_reply.py).
+TOOL_RESULT_GUIDE = """위 결과는 방금 도구로 확인한 실제 정보다.
+- 물은 내용이 결과에 있으면 그 내용(날씨, 기온, 강수 확률, 미세먼지, 날짜)으로 답한다. "확인할 수 없다", "모르겠다", "앱에서 확인해 보라"고 하지 않는다.
+- 결과에 없는 세부 항목만 없다고 말하고, 있는 정보는 알려 준다. 지어내지 않는다."""
+
 
 def system_prompt(character, now, location, memories, summary, tool_lines=(), clarify=False):
     parts = [build_persona(character),
@@ -32,10 +38,15 @@ def system_prompt(character, now, location, memories, summary, tool_lines=(), cl
     if block:
         parts.append(block)
     if tool_lines:
-        parts.append("[도구 결과]\n" + "\n".join(f"- {line}" for line in tool_lines))
+        parts.append("[도구 결과]\n" + "\n".join(f"- {line}" for line in tool_lines) + "\n" + TOOL_RESULT_GUIDE)
     if clarify:
         parts.append("[되묻기]\n사용자가 무엇을 원하는지 확실하지 않다. 짧게 되물어서 확인한다.")
     return "\n\n".join(parts)
+
+
+def reply_messages(system, history, message):
+    """답 생성에 넣는 메시지 목록. 평가(scripts/eval_reply.py)도 이 함수를 그대로 쓴다."""
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": message}]
 
 
 def with_trace(meta, trace):
@@ -121,7 +132,7 @@ def _run_turn(message, uid, llm, store, show_panel, turn):
     if show_panel:
         yield {"type": "context", "memories": [m["text"] for m in memories],
                "summary": summary["text"] if summary else None, "recent_messages": len(history)}
-    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": message}]
+    messages = reply_messages(system, history, message)
     generation = turn.child("reply", as_type="generation", model=observe.model_name(llm), input=messages)
     usage = {}
     reply = ""
